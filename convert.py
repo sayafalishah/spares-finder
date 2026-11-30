@@ -124,7 +124,7 @@ if os.path.isdir('extra'):
             r = r + [''] * len(hh)
             key = re.sub(r'\s+', '', r[ci]).upper()
             sc = [i for i in range(len(hh)) if i != ci and re.search(r'spec', hh[i], re.I)]
-            words = [r[i].strip() for i in range(len(hh)) if i != ci and i not in sc and r[i].strip()]
+            words = [r[i].strip() for i in range(len(hh)) if i != ci and i not in sc and not re.fullmatch(r'\s*description\s*', hh[i], re.I) and r[i].strip()]
             sw = [r[i].strip() for i in sc if r[i].strip()]
             if key and sw:
                 sl = specs.setdefault(key, [])
