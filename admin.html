@@ -17,22 +17,49 @@ label.c{display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px
 button,a.btn{display:inline-block;font:inherit;font-weight:700;padding:12px 18px;border-radius:9px;border:0;background:var(--tag);color:#14222B;text-decoration:none;margin:6px 8px 0 0;cursor:pointer}
 button.alt{background:transparent;border:2px solid var(--ink);color:var(--ink)}
 button:disabled{opacity:.4}.err{color:var(--bad)}.ok{color:var(--ok)}details summary{cursor:pointer;color:var(--mute)}
+
+.res button{display:block;width:100%;text-align:left;font-weight:600;background:var(--bg);color:var(--ink);border:1px solid var(--line);margin:4px 0;padding:10px}
+.res small{display:block;color:var(--mute);font-weight:400}
+select{width:100%;font:inherit;padding:10px;border:2px solid var(--ink);border-radius:8px;background:var(--bg);color:var(--ink);margin:6px 0}
+ul.up{list-style:none;padding:0;margin:8px 0}ul.up li{padding:6px 0;border-bottom:1px solid var(--line);font-size:15px}
+
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.tab{background:transparent;border:2px solid var(--ink);color:var(--ink);margin:0;padding:9px 14px}
+.tab.on{background:var(--tag);border-color:var(--tag);color:#14222B}
+ul.up button.alt,#dhave button.alt{padding:4px 10px;margin:0 0 0 8px;font-size:14px}
+#dhave,#xList{list-style:none;padding:0;margin:8px 0}#dhave li,#xList li{padding:6px 0;border-bottom:1px solid var(--line);font-size:15px}
 </style>
 </head>
 <body>
-<h1>Update an inventory</h1>
+<h1>Spares Finder admin</h1>
+<div class="tabs"><button class="tab" id="tb-inv">Inventory</button><button class="tab" id="tb-doc">Documents</button><button class="tab" id="tb-extra">Search words &amp; specs</button></div>
 <div class="card" id="setCard" hidden><b>One-time setup</b>
-<p>Your GitHub name, the repository name, and a token that lets this page upload files. The token stays on this device only.</p>
+<p>Your GitHub username, the repository name and your token. The token stays on this device only.</p>
 <input id="gOwner" type="text" placeholder="GitHub username" autocapitalize="off"><input id="gRepo" type="text" placeholder="Repository name" autocapitalize="off"><input id="gTok" type="password" placeholder="GitHub token" autocomplete="off">
+<select id="gRole"><option value="admin">I am the admin (everything)</option><option value="uploader">I only upload documents</option></select>
 <button id="saveSet">Save</button></div>
-<div class="card"><b>1. Choose the SAP Excel file</b><input id="file" type="file" accept=".xlsx,.xls,.csv"><div id="info"></div>
+<div id="tabInv" hidden><div class="card"><b>1. Choose the SAP Excel file</b><input id="file" type="file" accept=".xlsx,.xls,.csv"><div id="info"></div>
 <details id="colsBox" hidden><summary>Locked columns (change only if needed)</summary><div id="cols"></div></details></div>
 <div class="card"><b>2. Manager password</b>
 <input id="pw1" type="password" placeholder="Manager password" autocomplete="off">
 <label class="c"><input type="checkbox" id="rem"> Remember it on this device</label>
 <button id="go" disabled>Prepare and upload</button>
-<p id="msg"></p><div id="out"></div></div>
-<p><a href="#" id="chg">Change GitHub settings</a></p>
+<p id="msg"></p><div id="out"></div></div></div>
+<div id="tabDoc" hidden><div class="card"><b>Add pictures, drawings, datasheets or manuals</b>
+<input id="dq" type="text" placeholder="Search material code or description" autocomplete="off" autocapitalize="off">
+<div id="dres" class="res"></div>
+<div id="dsel" hidden><p id="dinfo"></p><ul id="dhave"></ul>
+<select id="dtype"><option value="photo">Photo</option><option value="drawing">Drawing</option><option value="datasheet">Datasheet</option><option value="manual">Manual</option></select>
+<input id="dfiles" type="file" multiple accept="image/*,.pdf,application/pdf">
+<button id="dgo" disabled>Upload</button><p id="dmsg"></p><ul id="dlist" class="up"></ul></div></div></div>
+<div id="tabExtra" hidden><div class="card"><b>Search words and specs</b>
+<p>1. Choose the inventory and download a sheet with every material. Anything already written is kept in it.</p>
+<select id="xInv"><option>Instrument</option><option>General</option><option>Miscellaneous</option><option>Electrical</option><option>Mechanical</option></select>
+<button id="xDown">Download sheet</button>
+<p>2. Fill in the Additional Description and Specs columns, then choose the saved file and upload it.</p>
+<input id="xFile" type="file" accept=".xlsx"><button id="xUp" disabled>Upload sheet</button><p id="xmsg"></p></div>
+<div class="card"><b>Files in the extra folder</b><ul id="xList"></ul></div></div>
+<p><a href="#" id="chg">Change settings</a></p>
 <script>
 //<core>
 
@@ -77,19 +104,102 @@ async function removeOtherCase(name){
   const list=await gh('GET','/contents/');if(!Array.isArray(list))return;
   for(const f of list)if(f.type==='file'&&f.name!==name&&f.name.toLowerCase()===name.toLowerCase())await gh('DELETE','/contents/'+encodeURI(f.name),{message:'Remove old '+f.name,sha:f.sha});
 }
+
+async function ghRaw(path){
+  const x=await fetch('https://api.github.com/repos/'+GH.o+'/'+GH.r+'/contents/'+encodeURI(path),{cache:'no-store',headers:{Authorization:'Bearer '+GH.t,Accept:'application/vnd.github.raw+json'}});
+  if(!x.ok)throw new Error('Could not read '+path+' ('+x.status+')');return x.arrayBuffer();
+}
+async function deleteFile(path,msg){
+  const cur=await gh('GET','/contents/'+encodeURI(path));if(!cur||!cur.sha)throw new Error('File not found: '+path);
+  return gh('DELETE','/contents/'+encodeURI(path),{message:msg,sha:cur.sha});
+}
 //</gh>
-let AOA=null,HI=0,HDR=[],BASE='';
+
+//<docs>
+const DOC_SOURCES=[['data.json','Instrument'],['data-general.json','General'],['data-misc.json','Miscellaneous'],['data-electrical.json','Electrical'],['data-mechanical.json','Mechanical']];
+let CATALOG=null,DOCIDX={},SEL=null;
+async function loadCatalog(){
+  if(CATALOG)return CATALOG;CATALOG=[];
+  await Promise.all(DOC_SOURCES.map(async([f,t])=>{try{
+    const r=await fetch(f+'?v='+Date.now(),{cache:'no-store'});if(!r.ok)return;const d=await r.json(),m=d.map,seen=new Set();
+    for(const row of d.rows){const c=String(row[m.code]||'').trim(),k=normCode(c);if(!k||seen.has(k))continue;seen.add(k);CATALOG.push({code:c,key:k,desc:m.desc>=0?String(row[m.desc]||''):'',inv:t,h:(c+' '+k+' '+(m.desc>=0?row[m.desc]:'')).toLowerCase()})}
+  }catch(e){}}));
+  try{const r=await fetch('docs.json?v='+Date.now(),{cache:'no-store'});if(r.ok)DOCIDX=(await r.json()).files||{}}catch(e){}
+  return CATALOG;
+}
+function searchCatalog(q,list){const t=q.toLowerCase().split(/\s+/).filter(Boolean);if(!t.length)return[];return list.filter(x=>t.every(w=>x.h.includes(w))).slice(0,15)}
+function nextIndex(names,key,type){
+  const re=new RegExp('^'+key.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'__'+type+'(\\d*)\\.');
+  let max=0;for(const n of names){const m=n.toLowerCase().match(re);if(m)max=Math.max(max,m[1]?+m[1]:1)}
+  return max+1;
+}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function prepFile(f,type){
+  if(/pdf$/i.test(f.type)||/\.pdf$/i.test(f.name)){if(f.size>25*1048576)throw new Error('too large (over 25 MB)');return{bytes:new Uint8Array(await f.arrayBuffer()),ext:'pdf'}}
+  if(!/^image\//.test(f.type))throw new Error('only pictures and PDF files');
+  let bmp;try{bmp=await createImageBitmap(f,{imageOrientation:'from-image'})}catch(e){throw new Error('this picture format cannot be read here (save it as JPG)')}
+  const max=(type==='drawing'||type==='datasheet')?2000:1200,k=Math.min(1,max/Math.max(bmp.width,bmp.height));
+  const cv=document.createElement('canvas');cv.width=Math.round(bmp.width*k);cv.height=Math.round(bmp.height*k);cv.getContext('2d').drawImage(bmp,0,0,cv.width,cv.height);
+  const png=/png$/i.test(f.type)&&type!=='photo';
+  const blob=await new Promise(r=>cv.toBlob(r,png?'image/png':'image/jpeg',0.82));
+  return{bytes:new Uint8Array(await blob.arrayBuffer()),ext:png?'png':'jpg'};
+}
+async function uploadDocs(files,type,key,log,pause=1000){
+  const lst=await gh('GET','/contents/docs');let n=nextIndex((Array.isArray(lst)?lst:[]).map(f=>f.name),key,type);
+  for(const f of files){
+    try{const p=await prepFile(f,type),name=key+'__'+type+(n>1?n:'')+'.'+p.ext;
+      await putFile('docs/'+name,p.bytes,'Add '+type+' for '+key);n++;log(f.name,true,name);}
+    catch(e){log(f.name,false,e.message)}
+    await sleep(pause);
+  }
+}
+//</docs>
+
+
+//<extras>
+async function readExtraEntries(){
+  const map=new Map(),list=await gh('GET','/contents/extra');if(!Array.isArray(list))return map;
+  for(const f of list){
+    if(!/\.xlsx$/i.test(f.name))continue;
+    const wb=XLSX.read(await ghRaw('extra/'+f.name),{type:'array'});
+    const aoa=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:false,defval:''});
+    if(!aoa.length)continue;const hh=aoa[0].map(x=>String(x).trim()),ci=hh.findIndex(h=>/material|code/i.test(h));if(ci<0)continue;
+    const sc=hh.map((h,i)=>/spec/i.test(h)&&i!==ci?i:-1).filter(i=>i>=0);
+    const wc=hh.map((h,i)=>i!==ci&&!sc.includes(i)&&!/^\s*description\s*$/i.test(h)?i:-1).filter(i=>i>=0);
+    for(const r of aoa.slice(1)){const k=normCode(r[ci]);if(!k)continue;let e=map.get(k);if(!e){e={add:[],spec:[]};map.set(k,e)}
+      for(const i of wc){const v=String(r[i]||'').trim();if(v&&!e.add.includes(v))e.add.push(v)}
+      for(const i of sc){const v=String(r[i]||'').trim();if(v&&!e.spec.includes(v))e.spec.push(v)}}
+  }
+  return map;
+}
+async function buildSheetAOA(inv){
+  await loadCatalog();
+  const items=CATALOG.filter(x=>x.inv===inv).sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0);
+  if(!items.length)throw new Error('No materials found for '+inv+' yet. Update that inventory first.');
+  const ent=await readExtraEntries();let carried=0;
+  const aoa=[['Material Code','Additional Description','Specs','Description']];
+  for(const x of items){const e=ent.get(x.key);if(e&&(e.add.length||e.spec.length))carried++;aoa.push([x.code,e?e.add.join(' | '):'',e?e.spec.join(' | '):'',x.desc])}
+  return{aoa,rows:items.length,carried};
+}
+//</extras>
+
+
 const $=s=>document.querySelector(s);
 const LS=k=>{try{return localStorage.getItem(k)}catch(e){return null}},SS=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}};
+let AOA=null,HI=0,HDR=[],BASE='',ROLE='admin';
+const TABS={inv:'#tabInv',doc:'#tabDoc',extra:'#tabExtra'};
+function showTab(t){for(const k in TABS){$(TABS[k]).hidden=k!==t;$('#tb-'+k).classList.toggle('on',k===t)}if(t==='extra'&&GH.t)refreshExtra()}
+function applyRole(){const adm=ROLE==='admin';$('#tb-inv').hidden=!adm;$('#tb-extra').hidden=!adm;showTab(adm?'inv':'doc')}
+for(const k in TABS)$('#tb-'+k).onclick=()=>showTab(k);
 function loadSettings(){
-  try{const s=JSON.parse(LS('spadmin')||'null');if(s){GH.o=s.o;GH.r=s.r;GH.t=s.t}}catch(e){}
-  $('#gOwner').value=GH.o||'sayafalishah';$('#gRepo').value=GH.r||'spares-finder';
+  try{const s=JSON.parse(LS('spadmin')||'null');if(s){GH.o=s.o;GH.r=s.r;GH.t=s.t;ROLE=s.role||'admin'}}catch(e){}
+  $('#gOwner').value=GH.o||'sayafalishah';$('#gRepo').value=GH.r||'spares-finder';$('#gRole').value=ROLE;
   $('#setCard').hidden=!!(GH.o&&GH.r&&GH.t);
   const p=LS('sppw');if(p){$('#pw1').value=p;$('#rem').checked=true}
-  check();
+  applyRole();check();
 }
-function check(){$('#go').disabled=!(AOA&&GH.t)}
-$('#saveSet').onclick=()=>{GH.o=$('#gOwner').value.trim();GH.r=$('#gRepo').value.trim();GH.t=$('#gTok').value.trim();if(!(GH.o&&GH.r&&GH.t))return;SS('spadmin',JSON.stringify(GH));$('#gTok').value='';$('#setCard').hidden=true;check()};
+function check(){$('#go').disabled=!(AOA&&GH.t);checkDocs();checkExtra()}
+$('#saveSet').onclick=()=>{GH.o=$('#gOwner').value.trim();GH.r=$('#gRepo').value.trim();GH.t=$('#gTok').value.trim();ROLE=$('#gRole').value;if(!(GH.o&&GH.r&&GH.t))return;SS('spadmin',JSON.stringify({o:GH.o,r:GH.r,t:GH.t,role:ROLE}));$('#gTok').value='';$('#setCard').hidden=true;applyRole();check()};
 $('#chg').onclick=e=>{e.preventDefault();$('#setCard').hidden=false};
 $('#file').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
@@ -123,11 +233,80 @@ $('#go').onclick=async()=>{
     await putFile(BASE+'.xlsx',xlBytes,'Update '+BASE);
     await removeOtherCase(BASE+'.xlsx');
     m.className='ok';m.textContent='Done. The apps update by themselves in about 2 minutes.';
-    $('#out').innerHTML='<a class="btn" href="https://github.com/'+GH.o+'/'+GH.r+'/actions" target="_blank">See the build</a>';
-    const dl=(b,n,t)=>{const a=document.createElement('a');a.className='btn alt';a.href=URL.createObjectURL(new Blob([b],{type:t}));a.download=n;a.textContent='Save a copy: '+n;return a};
   }catch(err){m.className='err';m.textContent=err.message}
   $('#go').disabled=false;
 };
+/* ---------- documents ---------- */
+function checkDocs(){const b=$('#dgo');if(b)b.disabled=!(SEL&&GH.t&&$('#dfiles').files.length)}
+function renderHave(){
+  const L=DOCIDX[SEL.key]||[];
+  $('#dhave').innerHTML=L.length?L.map(d=>{const path=decodeURIComponent(d.f.split('?')[0]);return '<li>'+(({photo:'Photo',drawing:'Drawing',datasheet:'Datasheet',manual:'Manual'})[d.t]||'Document')+' · <a href="'+d.f+'" target="_blank">'+path.replace('docs/','')+'</a>'+(ROLE==='admin'?' <button class="alt" data-del="'+path+'">Delete</button>':'')+'</li>'}).join(''):'<li>No documents yet.</li>';
+}
+let dTimer;
+$('#dq').addEventListener('input',()=>{clearTimeout(dTimer);dTimer=setTimeout(async()=>{
+  const q=$('#dq').value.trim();if(!q){$('#dres').innerHTML='';return}
+  $('#dres').innerHTML='<p>Searching…</p>';const list=await loadCatalog();const hits=searchCatalog(q,list);
+  $('#dres').innerHTML=hits.length?hits.map((x,i)=>'<button data-i="'+i+'">'+x.code+'<small>'+x.desc+' · '+x.inv+'</small></button>').join(''):'<p>No match. Check the spelling, or try part of the code.</p>';
+  $('#dres').hits=hits;
+},250)});
+$('#dres').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-i]');if(!b)return;SEL=$('#dres').hits[+b.dataset.i];
+  $('#dinfo').innerHTML='<b>'+SEL.code+'</b><br>'+SEL.desc;renderHave();
+  $('#dres').innerHTML='';$('#dq').value='';$('#dsel').hidden=false;$('#dlist').innerHTML='';$('#dmsg').textContent='';checkDocs();
+});
+$('#dhave').addEventListener('click',async e=>{
+  const b=e.target.closest('button[data-del]');if(!b||!confirm('Delete this file from the app?'))return;
+  try{await deleteFile(b.dataset.del,'Delete '+b.dataset.del);DOCIDX[SEL.key]=(DOCIDX[SEL.key]||[]).filter(d=>decodeURIComponent(d.f.split('?')[0])!==b.dataset.del);renderHave();$('#dmsg').className='ok';$('#dmsg').textContent='Deleted. The app updates in about 2 minutes.'}
+  catch(err){$('#dmsg').className='err';$('#dmsg').textContent=err.message}
+});
+$('#dfiles').onchange=checkDocs;
+$('#dgo').onclick=async()=>{
+  const m=$('#dmsg');m.className='';m.textContent='Uploading… please keep this page open.';$('#dgo').disabled=true;$('#dlist').innerHTML='';
+  let okN=0,bad=0;
+  try{await uploadDocs([...$('#dfiles').files],$('#dtype').value,SEL.key,(f,ok,info)=>{ok?okN++:bad++;$('#dlist').insertAdjacentHTML('beforeend','<li class="'+(ok?'ok':'err')+'">'+(ok?'Uploaded: ':'Not uploaded: ')+f+(ok?'':' ('+info+')')+'</li>')});
+    m.className=bad?'err':'ok';m.textContent=okN+' uploaded'+(bad?', '+bad+' failed':'')+(okN?'. It shows in the app in about 2 minutes.':'.');
+    $('#dfiles').value='';
+  }catch(e){m.className='err';m.textContent=e.message}
+  checkDocs();
+};
+/* ---------- search words and specs ---------- */
+let XSHEET=null;
+function checkExtra(){const b=$('#xUp');if(b)b.disabled=!(XSHEET&&GH.t)}
+function saveBlob(bytes,name){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([bytes]));a.download=name;a.click()}
+$('#xDown').onclick=async()=>{
+  const m=$('#xmsg');m.className='';m.textContent='Preparing the sheet…';
+  try{const inv=$('#xInv').value,r=await buildSheetAOA(inv);
+    const ws=XLSX.utils.aoa_to_sheet(r.aoa);ws['!cols']=[{wch:24},{wch:46},{wch:40},{wch:52}];ws['!autofilter']={ref:'A1:D'+r.aoa.length};
+    const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,inv);
+    saveBlob(XLSX.write(wb,{bookType:'xlsx',type:'array'}),inv+'_Additional_Description.xlsx');
+    m.className='ok';m.textContent=r.rows.toLocaleString()+' materials. '+r.carried+' already have text, which is kept in the sheet. Fill in columns B and C, then upload it below.';
+  }catch(e){m.className='err';m.textContent=e.message}
+};
+$('#xFile').onchange=async e=>{
+  const f=e.target.files[0];XSHEET=null;const m=$('#xmsg');m.className='';m.textContent='';if(!f){checkExtra();return}
+  try{const wb=XLSX.read(await f.arrayBuffer(),{type:'array'});const a=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:false,defval:''});
+    const hh=(a[0]||[]).map(x=>String(x).trim());if(!hh.some(h=>/material|code/i.test(h)))throw new Error('The first row must have a "Material Code" heading.');
+    const filled=a.slice(1).filter(r=>r.slice(1,3).some(c=>String(c).trim())).length;
+    XSHEET=new Uint8Array(await f.arrayBuffer());m.className='ok';m.textContent=(a.length-1).toLocaleString()+' rows, '+filled.toLocaleString()+' with additional text or specs.';
+  }catch(err){m.className='err';m.textContent=err.message}
+  checkExtra();
+};
+$('#xUp').onclick=async()=>{
+  const m=$('#xmsg'),inv=$('#xInv').value;m.className='';m.textContent='Uploading…';$('#xUp').disabled=true;
+  try{await putFile('extra/'+inv+'_Additional_Description.xlsx',XSHEET,'Update search words and specs for '+inv);m.className='ok';m.textContent='Done. The app shows it in about 2 minutes.';refreshExtra()}
+  catch(e){m.className='err';m.textContent=e.message}
+  checkExtra();
+};
+async function refreshExtra(){
+  try{const l=await gh('GET','/contents/extra');
+    $('#xList').innerHTML=Array.isArray(l)&&l.length?l.map(f=>'<li>'+f.name+' · '+Math.max(1,Math.round(f.size/1024))+' KB <button class="alt" data-xdel="'+f.name+'">Delete</button></li>').join(''):'<li>No files yet.</li>'}
+  catch(e){}
+}
+$('#xList').addEventListener('click',async e=>{
+  const b=e.target.closest('button[data-xdel]');if(!b||!confirm('Delete '+b.dataset.xdel+'?'))return;
+  try{await deleteFile('extra/'+b.dataset.xdel,'Delete extra/'+b.dataset.xdel);refreshExtra()}catch(err){$('#xmsg').className='err';$('#xmsg').textContent=err.message}
+});
 loadSettings();
+
 </script>
 </body></html>
